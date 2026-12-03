@@ -75,3 +75,4 @@ server.log
 /skills/
 # runtime pid artifacts
 .zscripts/*.pid
+monitor.log

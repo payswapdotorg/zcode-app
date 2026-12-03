@@ -7,6 +7,7 @@ import {
   Database,
   ExternalLink,
   Github,
+  Globe,
   HardDrive,
   Image as ImageIcon,
   Layers,
@@ -64,6 +65,7 @@ type StatusResponse = {
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 const SERVICE_ICONS: Record<string, LucideIcon> = {
+  "web-app": Globe,
   "upstash-redis": Database,
   "cloudflare-r2": HardDrive,
   livekit: Video,

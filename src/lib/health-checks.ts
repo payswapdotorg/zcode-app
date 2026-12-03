@@ -54,6 +54,7 @@ async function checkUpstashRedis(): Promise<CheckResult> {
     return {
       status: "operational",
       details: "PING/PONG round-trip via REST API succeeded",
+      latencyMs,
       meta: [
         { label: "Command latency", value: `${latencyMs} ms` },
         { label: "Persistence", value: "Key set + deleted OK" },
@@ -115,6 +116,7 @@ async function checkCloudflareR2(): Promise<CheckResult> {
     return {
       status: "operational",
       details: `SigV4-authenticated ListBuckets succeeded`,
+      latencyMs,
       meta: [
         { label: "API latency", value: `${latencyMs} ms` },
         { label: "Buckets", value: String(buckets.length) },
@@ -160,6 +162,7 @@ async function checkLivekit(): Promise<CheckResult> {
     return {
       status: "operational",
       details: "RoomService API authenticated with signed access token",
+      latencyMs,
       meta: [
         { label: "API latency", value: `${latencyMs} ms` },
         { label: "Active rooms", value: String(data.rooms?.length ?? 0) },
@@ -188,6 +191,7 @@ async function checkNeon(): Promise<CheckResult> {
       return {
         status: "operational",
         details: "Neon Control Plane API authenticated",
+        latencyMs,
         meta: [
           { label: "Account", value: data.login ?? "unknown" },
           { label: "API base", value: base.replace("https://", "") },
@@ -216,6 +220,7 @@ async function checkVercel(): Promise<CheckResult> {
     return {
       status: "operational",
       details: "Vercel REST API authenticated",
+      latencyMs,
       meta: [
         { label: "Account", value: data.user?.username ?? "unknown" },
         { label: "API latency", value: `${latencyMs} ms` },
@@ -246,6 +251,7 @@ async function checkComposio(): Promise<CheckResult> {
     return {
       status: "operational",
       details: "Composio v3 API authenticated, app connections loaded",
+      latencyMs,
       meta: [
         { label: "Active apps", value: slugs.join(", ") || "none" },
         { label: "API latency", value: `${latencyMs} ms` },
@@ -271,6 +277,7 @@ async function checkE2b(): Promise<CheckResult> {
     return {
       status: "operational",
       details: "Sandbox orchestration API authenticated",
+      latencyMs,
       meta: [
         { label: "Running sandboxes", value: String(Array.isArray(data) ? data.length : 0) },
         { label: "API latency", value: `${latencyMs} ms` },
@@ -300,6 +307,7 @@ async function checkGitHub(): Promise<CheckResult> {
     return {
       status: "operational",
       details: "GitHub REST API authenticated",
+      latencyMs,
       meta: [
         { label: "Account", value: data.login ?? "unknown" },
         { label: "API latency", value: `${latencyMs} ms` },
@@ -317,7 +325,7 @@ async function checkResend(): Promise<CheckResult> {
     return { status: "unverified", details: "Credentials not configured" };
   }
   // This key is scoped to sending only: admin endpoints return 401 by design.
-  const { res } = await timedFetch("https://api.resend.com/domains", {
+  const { res, latencyMs } = await timedFetch("https://api.resend.com/domains", {
     headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}` },
     timeoutMs: 6000,
   });
@@ -327,15 +335,37 @@ async function checkResend(): Promise<CheckResult> {
       return {
         status: "operational",
         details: "Key is valid and restricted to email sending (admin endpoints denied by design)",
+        latencyMs,
         meta: [{ label: "Scope", value: "send-only" }],
       };
     }
     return { status: "down", details: "Key rejected by Resend" };
   }
   if (res.ok) {
-    return { status: "operational", details: "Resend API authenticated with full scope" };
+    return { status: "operational", details: "Resend API authenticated with full scope", latencyMs };
   }
   return { status: "down", details: `Unexpected Resend response: HTTP ${res.status}` };
+}
+
+/* ---------------------------------- Web App (production) ---------------------------------- */
+
+async function checkWebApp(): Promise<CheckResult> {
+  const url = process.env.PROD_MONITOR_URL || "https://zcode-app.vercel.app/";
+  try {
+    const { res, latencyMs } = await timedFetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return {
+      status: "operational",
+      details: "Production deployment is responding",
+      latencyMs,
+      meta: [
+        { label: "URL", value: url.replace("https://", "") },
+        { label: "HTTP status", value: String(res.status) },
+      ],
+    };
+  } catch (err) {
+    return { status: "down", details: `Production site unreachable: ${(err as Error).message}` };
+  }
 }
 
 /* ---------------------------------- Higgsfield ---------------------------------- */
@@ -353,6 +383,7 @@ function checkHiggsfield(): CheckResult {
 export async function runAllChecks(): Promise<{ services: ServiceStatus[]; checkedAt: string; totalMs: number }> {
   const started = performance.now();
   const definitions: { id: string; name: string; description: string; fn: () => Promise<CheckResult> | CheckResult }[] = [
+    { id: "web-app", name: "Web App", description: "Production deployment on Vercel", fn: checkWebApp },
     { id: "upstash-redis", name: "Upstash Redis", description: "Serverless cache & rate limiting", fn: checkUpstashRedis },
     { id: "cloudflare-r2", name: "Cloudflare R2", description: "S3-compatible object storage", fn: checkCloudflareR2 },
     { id: "livekit", name: "LiveKit", description: "Real-time video & audio rooms", fn: checkLivekit },
