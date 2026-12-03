@@ -73,3 +73,5 @@ server.log
 
 # Skills directory
 /skills/
+# runtime pid artifacts
+.zscripts/*.pid
