@@ -32,6 +32,9 @@ yarn-error.log*
 
 # env files (never commit secrets)
 .env*
+
+# MCP config (references secrets via env vars)
+.mcp.json
 !.env.example
 
 # uploaded files (may contain sensitive user content)
