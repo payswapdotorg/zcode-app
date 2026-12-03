@@ -19,6 +19,8 @@ type CheckResult = {
 };
 
 const TIMEOUT_MS = 8000;
+// Operational checks that answer slower than this are reported as "degraded".
+const DEGRADED_THRESHOLD_MS = 2500;
 
 async function timedFetch(
   url: string,
@@ -404,6 +406,15 @@ export async function runAllChecks(): Promise<{ services: ServiceStatus[]; check
     }
     return { id: s.value.def.id, name: s.value.def.name, description: s.value.def.description, ...s.value.result };
   });
+  // Latency-based degradation: an operational check that answered too slowly
+  // is downgraded so the dashboard distinguishes "up" from "up but slow".
+  for (const svc of services) {
+    if (svc.status === "operational" && typeof svc.latencyMs === "number" && svc.latencyMs > DEGRADED_THRESHOLD_MS) {
+      svc.status = "degraded";
+      svc.details = `Responding but slow (${svc.latencyMs} ms > ${DEGRADED_THRESHOLD_MS} ms threshold)`;
+    }
+  }
+
   return {
     services,
     checkedAt: new Date().toISOString(),

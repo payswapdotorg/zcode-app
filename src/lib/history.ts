@@ -9,6 +9,7 @@ export type SweepRecord = {
 };
 
 export type AlertRecord = {
+  type?: "down" | "recovery";
   service: string;
   serviceName: string;
   previous: ServiceStatusLevel;
@@ -17,12 +18,17 @@ export type AlertRecord = {
   emailed: boolean;
 };
 
-export type UptimeSummary = { pct: number; recent: ServiceStatusLevel[] };
+export type UptimeSummary = {
+  pct: number;
+  samples: number;
+  recent: ServiceStatusLevel[]; // oldest -> newest
+  latencies: (number | null)[]; // oldest -> newest
+};
 
 const SWEEPS_KEY = "infra:sweeps";
 const LAST_STATUS_KEY = "infra:last-status";
 const ALERTS_KEY = "infra:alerts";
-const MAX_SWEEPS = 50;
+const MAX_SWEEPS = 240; // ~4 hours of history at 60s polling
 const MAX_ALERTS = 20;
 const ALERT_COOLDOWN_SECONDS = 900; // 15 min per service
 
@@ -86,24 +92,26 @@ export async function recordSweep(
         }
       }
 
-      // Detect operational -> down transitions
+      // Detect downtime and recovery transitions
       const alerts: AlertRecord[] = [];
       for (const svc of services) {
-        const before = prev[svc.id];
-        if (before && before !== "down" && svc.status === "down") {
-          // Cooldown check: SET NX EX returns "OK" only when the key was absent
-          const acquired = await redisCmd("SET", `infra:alert-cd:${svc.id}`, "1", "NX", "EX", ALERT_COOLDOWN_SECONDS);
-          const shouldEmail = acquired === "OK";
+        const before = prev[svc.id] as ServiceStatusLevel | undefined;
+        const isDown = before && before !== "down" && svc.status === "down";
+        const isRecovery = before === "down" && (svc.status === "operational" || svc.status === "degraded");
+        if (isDown || isRecovery) {
           const alert: AlertRecord = {
+            type: isRecovery ? "recovery" : "down",
             service: svc.id,
             serviceName: svc.name,
-            previous: before as ServiceStatusLevel,
+            previous: (before ?? "unverified") as ServiceStatusLevel,
             current: svc.status,
             at: new Date().toISOString(),
             emailed: false,
           };
-          if (shouldEmail) {
-            alert.emailed = await sendDownAlert(alert, svc);
+          // Cooldown check: SET NX EX returns "OK" only when the key was absent
+          const acquired = await redisCmd("SET", `infra:alert-cd:${svc.id}`, "1", "NX", "EX", ALERT_COOLDOWN_SECONDS);
+          if (acquired === "OK") {
+            alert.emailed = await sendAlertEmail(alert, svc);
           }
           alerts.push(alert);
         }
@@ -165,14 +173,22 @@ export async function getAlerts(count = 10): Promise<AlertRecord[]> {
 
 export function computeUptime(sweeps: SweepRecord[], serviceIds: string[]): Record<string, UptimeSummary> {
   const result: Record<string, UptimeSummary> = {};
+  const oldestFirst = [...sweeps].reverse();
   for (const id of serviceIds) {
-    // sweeps are newest-first
-    const recent = sweeps.map((s) => s.services.find((x) => x.id === id)?.status ?? "unverified");
+    const recent: ServiceStatusLevel[] = [];
+    const latencies: (number | null)[] = [];
+    for (const sweep of oldestFirst) {
+      const entry = sweep.services.find((x) => x.id === id);
+      recent.push(entry?.status ?? "unverified");
+      latencies.push(entry?.latencyMs ?? null);
+    }
     const counted = recent.filter((s) => s !== "unverified");
     const operational = counted.filter((s) => s === "operational").length;
     result[id] = {
       pct: counted.length === 0 ? 100 : Math.round((operational / counted.length) * 100),
-      recent: recent.slice(0, 20).reverse(), // oldest -> newest for display
+      samples: counted.length,
+      recent,
+      latencies,
     };
   }
   return result;
@@ -180,11 +196,15 @@ export function computeUptime(sweeps: SweepRecord[], serviceIds: string[]): Reco
 
 /* ------------------------------- Alert delivery ------------------------------- */
 
-async function sendDownAlert(alert: AlertRecord, svc: ServiceStatus): Promise<boolean> {
+async function sendAlertEmail(alert: AlertRecord, svc: ServiceStatus): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return false;
   const to = process.env.ALERT_EMAIL || "ekontetevi@gmail.com";
   const from = process.env.ALERT_FROM || "onboarding@resend.dev";
+  const recovery = alert.type === "recovery";
+  const subject = recovery
+    ? `[RECOVERED] ${svc.name} is back up - Infrastructure Console`
+    : `[ALERT] ${svc.name} is DOWN - Infrastructure Console`;
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -192,14 +212,16 @@ async function sendDownAlert(alert: AlertRecord, svc: ServiceStatus): Promise<bo
       body: JSON.stringify({
         from,
         to: [to],
-        subject: `[ALERT] ${svc.name} is DOWN - Infrastructure Console`,
+        subject,
         text: [
           `Service:    ${svc.name} (${svc.id})`,
           `Transition: ${alert.previous} -> ${alert.current}`,
           `Details:    ${svc.details}`,
           `Detected:   ${alert.at}`,
           "",
-          "Alerts are de-duplicated per service (15 minute cooldown).",
+          recovery
+            ? "This is a recovery notice: the service returned from a down state."
+            : "Alerts are de-duplicated per service (15 minute cooldown).",
           "Run a refresh on the Infrastructure Console to re-check.",
         ].join("\n"),
       }),
