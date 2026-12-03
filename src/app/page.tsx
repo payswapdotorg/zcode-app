@@ -26,6 +26,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { AlertTriangle, BellRing } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type ServiceStatusLevel = "operational" | "degraded" | "down" | "unverified";
@@ -40,10 +41,24 @@ type ServiceStatus = {
   meta?: { label: string; value: string }[];
 };
 
+type AlertRecord = {
+  service: string;
+  serviceName: string;
+  previous: ServiceStatusLevel;
+  current: ServiceStatusLevel;
+  at: string;
+  emailed: boolean;
+};
+
+type UptimeSummary = { pct: number; recent: ServiceStatusLevel[] };
+
 type StatusResponse = {
   services: ServiceStatus[];
   checkedAt: string;
   totalMs: number;
+  uptime?: Record<string, UptimeSummary>;
+  alerts?: AlertRecord[];
+  newAlerts?: number;
 };
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -63,32 +78,43 @@ const SERVICE_ICONS: Record<string, LucideIcon> = {
 
 const STATUS_CONFIG: Record<
   ServiceStatusLevel,
-  { label: string; dot: string; badgeClass: string; ring: string }
+  { label: string; dot: string; badgeClass: string; ring: string; bar: string }
 > = {
   operational: {
     label: "Operational",
     dot: "bg-emerald-500",
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     ring: "hover:border-emerald-300",
+    bar: "bg-emerald-500/80",
   },
   degraded: {
     label: "Degraded",
     dot: "bg-amber-500",
     badgeClass: "bg-amber-50 text-amber-700 border-amber-200",
     ring: "hover:border-amber-300",
+    bar: "bg-amber-500/80",
   },
   down: {
     label: "Down",
     dot: "bg-rose-500",
     badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
     ring: "hover:border-rose-300",
+    bar: "bg-rose-500/80",
   },
   unverified: {
     label: "Unverified",
     dot: "bg-zinc-400",
     badgeClass: "bg-zinc-100 text-zinc-600 border-zinc-200",
     ring: "hover:border-zinc-300",
+    bar: "bg-zinc-300",
   },
+};
+
+const DOT_COLORS: Record<ServiceStatusLevel, string> = {
+  operational: "bg-emerald-500/80",
+  degraded: "bg-amber-500/80",
+  down: "bg-rose-500/90",
+  unverified: "bg-zinc-300",
 };
 
 const REFRESH_INTERVAL_MS = 30_000;
@@ -109,6 +135,7 @@ export default function Home() {
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [chatProvider, setChatProvider] = useState("GLM");
   const chatScrollRef = useRef<HTMLDivElement>(null);
 
   const fetchStatus = useCallback(async () => {
@@ -157,8 +184,9 @@ export default function Home() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ messages: nextMessages.filter((m) => m.role !== "assistant" || m.content.length < 4000) }),
         });
-        const data = (await res.json()) as { content?: string; error?: string; message?: string };
+        const data = (await res.json()) as { content?: string; provider?: string; error?: string; message?: string };
         if (!res.ok) throw new Error(data.message ?? data.error ?? `HTTP ${res.status}`);
+        if (data.provider) setChatProvider(data.provider);
         setMessages((prev) => [...prev, { role: "assistant", content: data.content ?? "" }]);
       } catch (err) {
         setChatError((err as Error).message || "Chat failed");
@@ -236,6 +264,42 @@ export default function Home() {
           ))}
         </div>
 
+        {/* Alert history */}
+        {status && (
+          <Card className="mb-6">
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <BellRing className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                Alert history
+                <span className="text-xs font-normal text-zinc-400">
+                  emails sent on operational &rarr; down transitions (15 min cooldown)
+                </span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="pt-0">
+              {(status.alerts?.length ?? 0) === 0 ? (
+                <p className="text-xs text-zinc-500 flex items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
+                  No downtime alerts recorded. All clear.
+                </p>
+              ) : (
+                <ul className="max-h-40 overflow-y-auto chat-scroll space-y-2">
+                  {status.alerts!.map((a, i) => (
+                    <li key={i} className="flex flex-wrap items-center gap-2 text-xs border-b border-zinc-100 pb-2 last:border-0 last:pb-0">
+                      <span className="text-zinc-400 tabular-nums shrink-0">{new Date(a.at).toLocaleString()}</span>
+                      <span className="font-medium text-zinc-700">{a.serviceName}</span>
+                      <span className="text-zinc-500">
+                        {STATUS_CONFIG[a.previous]?.label ?? a.previous} &rarr; {STATUS_CONFIG[a.current]?.label ?? a.current}
+                      </span>
+                      {a.emailed && <Badge variant="outline" className="font-normal text-[10px]">email sent</Badge>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         <div className="grid gap-6 lg:grid-cols-3">
           {/* Status grid */}
           <section aria-label="Service status" className="lg:col-span-2">
@@ -295,6 +359,22 @@ export default function Home() {
                               ))}
                             </dl>
                           )}
+                          {status?.uptime?.[svc.id] && (
+                            <div className="mt-3 border-t pt-2 flex items-center gap-2">
+                              <div className="flex items-end gap-[3px] h-4" aria-hidden="true">
+                                {status.uptime[svc.id].recent.map((lvl, i) => (
+                                  <span
+                                    key={i}
+                                    title={`${lvl} · sweep ${i + 1}`}
+                                    className={cn("w-[5px] rounded-[2px] h-full", DOT_COLORS[lvl])}
+                                  />
+                                ))}
+                              </div>
+                              <span className="text-[11px] text-zinc-500 ml-auto tabular-nums">
+                                {status.uptime[svc.id].pct}% uptime · last 20 sweeps
+                              </span>
+                            </div>
+                          )}
                         </CardContent>
                       </Card>
                     );
@@ -316,7 +396,7 @@ export default function Home() {
                     <Bot className="h-4 w-4" aria-hidden="true" />
                   </span>
                   AI Assistant
-                  <Badge variant="secondary" className="ml-auto font-normal">GLM</Badge>
+                  <Badge variant="secondary" className="ml-auto font-normal">{chatProvider}</Badge>
                 </CardTitle>
               </CardHeader>
               <CardContent className="flex-1 flex flex-col gap-3 p-4 min-h-0">
