@@ -364,7 +364,7 @@ export default function Home() {
                           {status?.uptime?.[svc.id] && (
                             <div className="mt-3 border-t pt-2 flex items-center gap-2">
                               <div className="flex items-end gap-[3px] h-4" aria-hidden="true">
-                                {status.uptime[svc.id].recent.map((lvl, i) => (
+                                {status.uptime[svc.id].recent.slice(-40).map((lvl, i) => (
                                   <span
                                     key={i}
                                     title={`${lvl} · sweep ${i + 1}`}
